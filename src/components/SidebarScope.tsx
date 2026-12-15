@@ -11,7 +11,6 @@ import {
   Image as ImageIcon,
   Layers,
   Monitor,
-  PanelLeftClose,
   Play,
   ShieldCheck,
   Square,
@@ -50,7 +49,6 @@ interface SidebarScopeProps {
   isScanning: boolean;
   onStartScan: () => void;
   onCancelScan: () => void;
-  onCloseSidebar: () => void;
 }
 
 const KNOWN_ICONS: Record<string, React.FC<{ className?: string }>> = {
@@ -86,7 +84,6 @@ export const SidebarScope: React.FC<SidebarScopeProps> = ({
   isScanning,
   onStartScan,
   onCancelScan,
-  onCloseSidebar,
 }) => {
   const [drivesOpen, setDrivesOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -126,34 +123,19 @@ export const SidebarScope: React.FC<SidebarScopeProps> = ({
             <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
               {t("scanScope")}
             </h2>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={isScanning}
-                onClick={onAddCustomFolder}
-                className={`flex items-center gap-1 text-xs font-medium disabled:opacity-50 cursor-pointer ${
-                  dark
-                    ? "text-emerald-400 hover:text-emerald-300"
-                    : "text-emerald-600 hover:text-emerald-500"
-                }`}
-              >
-                <FolderPlus className="w-3.5 h-3.5" />
-                {t("addFolder")}
-              </button>
-              <button
-                type="button"
-                onClick={onCloseSidebar}
-                title={t("hideSidebar")}
-                aria-label={t("hideSidebar")}
-                className={`p-1 rounded-md transition cursor-pointer ${
-                  dark
-                    ? "text-neutral-400 hover:text-neutral-200 hover:bg-neutral-800"
-                    : "text-neutral-500 hover:text-neutral-800 hover:bg-neutral-100"
-                }`}
-              >
-                <PanelLeftClose className="w-4 h-4" />
-              </button>
-            </div>
+            <button
+              type="button"
+              disabled={isScanning}
+              onClick={onAddCustomFolder}
+              className={`flex items-center gap-1 text-xs font-medium disabled:opacity-50 cursor-pointer ${
+                dark
+                  ? "text-emerald-400 hover:text-emerald-300"
+                  : "text-emerald-600 hover:text-emerald-500"
+              }`}
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+              {t("addFolder")}
+            </button>
           </div>
 
           {selectedRoots.length === 0 && (
