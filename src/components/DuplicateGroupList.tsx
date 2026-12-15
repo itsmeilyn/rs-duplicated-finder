@@ -44,7 +44,7 @@ interface DuplicateGroupListProps {
 
 const PAGE_SIZE = 40;
 
-export const DuplicateGroupList: React.FC<DuplicateGroupListProps> = ({
+export const DuplicateGroupList: React.FC<DuplicateGroupListProps> = React.memo(({
   t,
   lang,
   dark,
@@ -470,4 +470,6 @@ export const DuplicateGroupList: React.FC<DuplicateGroupListProps> = ({
       </div>
     </div>
   );
-};
+});
+
+DuplicateGroupList.displayName = "DuplicateGroupList";

@@ -60,7 +60,7 @@ const KNOWN_ICONS: Record<string, React.FC<{ className?: string }>> = {
   desktop: Monitor,
 };
 
-export const SidebarScope: React.FC<SidebarScopeProps> = ({
+export const SidebarScope: React.FC<SidebarScopeProps> = React.memo(({
   t,
   dark,
   knownFolders,
@@ -525,4 +525,6 @@ export const SidebarScope: React.FC<SidebarScopeProps> = ({
       </div>
     </aside>
   );
-};
+});
+
+SidebarScope.displayName = "SidebarScope";

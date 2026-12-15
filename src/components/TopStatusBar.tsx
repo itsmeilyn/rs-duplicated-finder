@@ -18,7 +18,7 @@ interface TopStatusBarProps {
   onToggleSidebar: () => void;
 }
 
-export const TopStatusBar: React.FC<TopStatusBarProps> = ({
+export const TopStatusBar: React.FC<TopStatusBarProps> = React.memo(({
   t,
   lang,
   onToggleLang,
@@ -142,4 +142,6 @@ export const TopStatusBar: React.FC<TopStatusBarProps> = ({
       </div>
     </header>
   );
-};
+});
+
+TopStatusBar.displayName = "TopStatusBar";

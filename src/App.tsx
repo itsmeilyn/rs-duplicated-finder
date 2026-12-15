@@ -1,19 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
-import { openPath } from "@tauri-apps/plugin-opener";
-import { CheckCircle2, Loader2, ShieldCheck, X } from "lucide-react";
+import {useCallback, useEffect, useMemo, useState} from "react";
+import {invoke} from "@tauri-apps/api/core";
+import {open} from "@tauri-apps/plugin-dialog";
+import {openPath} from "@tauri-apps/plugin-opener";
+import {CheckCircle2, ShieldCheck, X} from "lucide-react";
 import appIcon from "./assets/app-icon.png";
 
-import { TopStatusBar } from "./components/TopStatusBar";
-import { SidebarScope } from "./components/SidebarScope";
-import { DuplicateGroupList } from "./components/DuplicateGroupList";
-import { PreviewDrawer } from "./components/PreviewDrawer";
-import { DeleteConfirmModal } from "./components/DeleteConfirmModal";
-import { ExclusionsModal } from "./components/ExclusionsModal";
-import { formatBytes } from "./format";
-import { getTranslator } from "./i18n";
+import {TopStatusBar} from "./components/TopStatusBar";
+import {SidebarScope} from "./components/SidebarScope";
+import {DuplicateGroupList} from "./components/DuplicateGroupList";
+import {ScanProgressCard} from "./components/ScanProgressCard";
+import {PreviewDrawer} from "./components/PreviewDrawer";
+import {DeleteConfirmModal} from "./components/DeleteConfirmModal";
+import {ExclusionsModal} from "./components/ExclusionsModal";
+import {formatBytes} from "./format";
+import {getTranslator} from "./i18n";
 import type {
   AutoSelectStrategy,
   DeleteResult,
@@ -22,16 +22,63 @@ import type {
   FileEntry,
   HashAlgorithm,
   Language,
-  ScanProgress,
   ScanResult,
   ScanSources,
 } from "./types";
 
+const SIDEBAR_MEDIA_QUERY = "(min-width: 500px)";
+
 function detectInitialLang(): Language {
-  if (typeof navigator !== "undefined" && navigator.language.toLowerCase().startsWith("th")) {
+  if (
+    typeof navigator !== "undefined" &&
+    navigator.language.toLowerCase().startsWith("th")
+  ) {
     return "th";
   }
   return "en";
+}
+
+function mergeUniquePaths(prev: string[], incoming: string[]): string[] {
+  if (incoming.length === 0) return prev;
+  const seen = new Set<string>();
+  for (let i = 0; i < prev.length; i++) {
+    seen.add(prev[i].toLowerCase());
+  }
+  let next: string[] | null = null;
+  for (let i = 0; i < incoming.length; i++) {
+    const p = incoming[i];
+    const key = p.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      if (next === null) {
+        next = [...prev];
+      }
+      next.push(p);
+    }
+  }
+  return next ?? prev;
+}
+
+function compareFilesForStrategy(
+  a: FileEntry,
+  b: FileEntry,
+  strategy: AutoSelectStrategy,
+): number {
+  if (strategy === "keepOldest") {
+    return (
+      (a.createdMs || a.modifiedMs) - (b.createdMs || b.modifiedMs) ||
+      a.modifiedMs - b.modifiedMs ||
+      a.path.length - b.path.length
+    );
+  }
+  if (strategy === "keepNewest") {
+    return (
+      (b.modifiedMs || b.createdMs) - (a.modifiedMs || a.createdMs) ||
+      b.createdMs - a.createdMs ||
+      a.path.length - b.path.length
+    );
+  }
+  return a.path.length - b.path.length || a.createdMs - b.createdMs;
 }
 
 export default function App() {
@@ -54,28 +101,27 @@ export default function App() {
 
   // Scan state
   const [isScanning, setIsScanning] = useState(false);
-  const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Selection & UI state
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
-  const [previewTarget, setPreviewTarget] = useState<{
-    group: DuplicateGroup;
-    file: FileEntry;
+  const [previewRef, setPreviewRef] = useState<{
+    groupId: string;
+    filePath: string;
   } | null>(null);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showExclusionsModal, setShowExclusionsModal] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [sessionReclaimedBytes, setSessionReclaimedBytes] = useState(0);
-  const [bannerMsg, setBannerMsg] = useState<{ kind: "success" | "warn"; text: string } | null>(
-    null,
-  );
+  const [bannerMsg, setBannerMsg] = useState<{
+    kind: "success" | "warn";
+    text: string;
+  } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 500 : true,
-  );
-  const wasWideRef = useRef<boolean>(
-    typeof window !== "undefined" ? window.innerWidth >= 500 : true,
+    typeof window !== "undefined"
+      ? window.matchMedia(SIDEBAR_MEDIA_QUERY).matches
+      : true,
   );
 
   // Sync html class for scrollbar/color-scheme
@@ -83,17 +129,15 @@ export default function App() {
     document.documentElement.classList.toggle("light", !dark);
   }, [dark]);
 
-  // Auto-collapse/expand sidebar when crossing 500px breakpoint
+  // Auto-collapse/expand sidebar only when crossing 500px breakpoint
   useEffect(() => {
-    const onResize = () => {
-      const isWide = window.innerWidth >= 500;
-      if (isWide !== wasWideRef.current) {
-        wasWideRef.current = isWide;
-        setSidebarOpen(isWide);
-      }
+    if (typeof window === "undefined") return;
+    const mql = window.matchMedia(SIDEBAR_MEDIA_QUERY);
+    const onChange = (e: MediaQueryListEvent) => {
+      setSidebarOpen(e.matches);
     };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
   }, []);
 
   // Load Windows drives & known folders on mount
@@ -103,108 +147,151 @@ export default function App() {
       .catch((err) => setErrorMsg(String(err)));
   }, []);
 
-  // Listen to real-time scan progress events
-  useEffect(() => {
-    const unlistenPromise = listen<ScanProgress>("scan-progress", (event) => {
-      setProgress(event.payload);
-    });
-    return () => {
-      unlistenPromise.then((unlisten) => unlisten());
-    };
-  }, []);
+  // Fast path -> { size, groupIndex } lookup built once per scanResult change
+  const fileIndex = useMemo(() => {
+    const map = new Map<string, {size: number; groupIndex: number}>();
+    if (!scanResult) return map;
+    const {groups} = scanResult;
+    for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
+      const {files} = groups[groupIndex];
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        map.set(f.path, {size: f.size, groupIndex});
+      }
+    }
+    return map;
+  }, [scanResult]);
 
-  // Derived selection metrics
-  const { selectedCount, selectedBytes, zeroKeptGroupsCount } = useMemo(() => {
-    if (!scanResult) {
-      return { selectedCount: 0, selectedBytes: 0, zeroKeptGroupsCount: 0 };
+  // Derived live preview target from scanResult so partial/full deletions never show stale group state
+  const previewTarget = useMemo(() => {
+    if (!previewRef || !scanResult) return null;
+    const indexed = fileIndex.get(previewRef.filePath);
+    if (!indexed) return null;
+    const group = scanResult.groups[indexed.groupIndex];
+    if (!group || group.groupId !== previewRef.groupId) return null;
+    const file = group.files.find((f) => f.path === previewRef.filePath);
+    return file ? {group, file} : null;
+  }, [previewRef, scanResult, fileIndex]);
+
+  useEffect(() => {
+    if (previewRef && !previewTarget) {
+      setPreviewRef(null);
+    }
+  }, [previewRef, previewTarget]);
+
+  // Derived selection metrics in O(selected)
+  const {selectedCount, selectedBytes, zeroKeptGroupsCount} = useMemo(() => {
+    if (!scanResult || selectedPaths.size === 0) {
+      return {selectedCount: 0, selectedBytes: 0, zeroKeptGroupsCount: 0};
     }
     let count = 0;
     let bytes = 0;
     let zeroKept = 0;
+    const groupSelectedCounts = new Map<number, number>();
+    const {groups} = scanResult;
 
-    for (const g of scanResult.groups) {
-      let groupSelected = 0;
-      for (const f of g.files) {
-        if (selectedPaths.has(f.path)) {
-          count += 1;
-          bytes += f.size;
-          groupSelected += 1;
-        }
-      }
-      if (groupSelected === g.files.length && g.files.length > 0) {
+    for (const path of selectedPaths) {
+      const entry = fileIndex.get(path);
+      if (!entry) continue;
+      count += 1;
+      bytes += entry.size;
+      const nextGroupCount =
+        (groupSelectedCounts.get(entry.groupIndex) ?? 0) + 1;
+      groupSelectedCounts.set(entry.groupIndex, nextGroupCount);
+      if (nextGroupCount === groups[entry.groupIndex].files.length) {
         zeroKept += 1;
       }
     }
-    return { selectedCount: count, selectedBytes: bytes, zeroKeptGroupsCount: zeroKept };
-  }, [scanResult, selectedPaths]);
+    return {
+      selectedCount: count,
+      selectedBytes: bytes,
+      zeroKeptGroupsCount: zeroKept,
+    };
+  }, [scanResult, fileIndex, selectedPaths]);
 
-  const handleToggleRoot = (path: string) => {
+  const handleToggleLang = useCallback(() => {
+    setLang((l) => (l === "en" ? "th" : "en"));
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    setDark((d) => !d);
+  }, []);
+
+  const handleToggleSidebar = useCallback(() => {
+    setSidebarOpen((v) => !v);
+  }, []);
+
+  const handleCloseSidebar = useCallback(() => {
+    setSidebarOpen(false);
+  }, []);
+
+  const handleToggleRoot = useCallback((path: string) => {
+    const lower = path.toLowerCase();
     setSelectedRoots((prev) => {
-      const exists = prev.some((r) => r.toLowerCase() === path.toLowerCase());
+      const exists = prev.some((r) => r.toLowerCase() === lower);
       if (exists) {
-        return prev.filter((r) => r.toLowerCase() !== path.toLowerCase());
+        return prev.filter((r) => r.toLowerCase() !== lower);
       }
       return [...prev, path];
     });
-  };
+  }, []);
 
-  const handleAddCustomFolder = async () => {
+  const handleRemoveRoot = useCallback((path: string) => {
+    const lower = path.toLowerCase();
+    setSelectedRoots((prev) => prev.filter((r) => r.toLowerCase() !== lower));
+  }, []);
+
+  const handleAddCustomFolder = useCallback(async () => {
     try {
-      const picked = await open({ directory: true, multiple: true });
+      const picked = await open({directory: true, multiple: true});
       if (!picked) return;
       const list = Array.isArray(picked) ? picked : [picked];
-      setSelectedRoots((prev) => {
-        const next = [...prev];
-        for (const p of list) {
-          if (!next.some((r) => r.toLowerCase() === p.toLowerCase())) {
-            next.push(p);
-          }
-        }
-        return next;
-      });
+      setSelectedRoots((prev) => mergeUniquePaths(prev, list));
     } catch (err) {
       setErrorMsg(String(err));
     }
-  };
+  }, []);
 
-  const handleAddCustomExclusion = async () => {
+  const handleAddCustomExclusion = useCallback(async () => {
     try {
-      const picked = await open({ directory: true, multiple: true });
+      const picked = await open({directory: true, multiple: true});
       if (!picked) return;
       const list = Array.isArray(picked) ? picked : [picked];
-      setCustomExclusions((prev) => {
-        const next = [...prev];
-        for (const p of list) {
-          if (!next.some((r) => r.toLowerCase() === p.toLowerCase())) {
-            next.push(p);
-          }
-        }
-        return next;
-      });
+      setCustomExclusions((prev) => mergeUniquePaths(prev, list));
     } catch (err) {
       setErrorMsg(String(err));
     }
-  };
+  }, []);
 
-  const handleStartScan = async () => {
+  const handleRemoveCustomExclusion = useCallback((path: string) => {
+    setCustomExclusions((prev) => prev.filter((x) => x !== path));
+  }, []);
+
+  const handleToggleIncludeHidden = useCallback(() => {
+    setIncludeHidden((v) => !v);
+  }, []);
+
+  const handleOpenExclusions = useCallback(() => {
+    setShowExclusionsModal(true);
+  }, []);
+
+  const handleCloseExclusions = useCallback(() => {
+    setShowExclusionsModal(false);
+  }, []);
+
+  const handleStartScan = useCallback(async () => {
     if (selectedRoots.length === 0) return;
-    if (typeof window !== "undefined" && window.innerWidth < 500) {
+    if (
+      typeof window !== "undefined" &&
+      !window.matchMedia(SIDEBAR_MEDIA_QUERY).matches
+    ) {
       setSidebarOpen(false);
     }
     setErrorMsg(null);
     setBannerMsg(null);
     setIsScanning(true);
-    setPreviewTarget(null);
+    setPreviewRef(null);
     setSelectedPaths(new Set());
-    setProgress({
-      phase: "walking",
-      filesScanned: 0,
-      candidatesCount: 0,
-      hashedCount: 0,
-      totalToHash: 0,
-      bytesProcessed: 0,
-      currentPath: "",
-    });
 
     try {
       const result = await invoke<ScanResult>("start_scan", {
@@ -223,27 +310,33 @@ export default function App() {
     } finally {
       setIsScanning(false);
     }
-  };
+  }, [
+    selectedRoots,
+    category,
+    algorithm,
+    minSizeBytes,
+    includeHidden,
+    customExclusions,
+  ]);
 
-  const handleClearAll = () => {
+  const handleClearAll = useCallback(() => {
     setSelectedRoots([]);
     setScanResult(null);
     setSelectedPaths(new Set());
-    setPreviewTarget(null);
-    setProgress(null);
+    setPreviewRef(null);
     setErrorMsg(null);
     setBannerMsg(null);
-  };
+  }, []);
 
-  const handleCancelScan = async () => {
+  const handleCancelScan = useCallback(async () => {
     try {
       await invoke("cancel_scan");
     } catch {
       // Ignore cancel race
     }
-  };
+  }, []);
 
-  const handleToggleFile = (path: string) => {
+  const handleToggleFile = useCallback((path: string) => {
     setSelectedPaths((prev) => {
       const next = new Set(prev);
       if (next.has(path)) {
@@ -253,174 +346,183 @@ export default function App() {
       }
       return next;
     });
-  };
+  }, []);
 
-  // 1-Click Auto-Select: ALWAYS guarantees 1 file remains unselected (kept) per group
-  const handleAutoSelect = (strategy: AutoSelectStrategy) => {
-    if (!scanResult) return;
-    const next = new Set<string>();
+  const handleClearSelection = useCallback(() => {
+    setSelectedPaths(new Set());
+  }, []);
 
-    for (const group of scanResult.groups) {
-      if (group.files.length < 2) continue;
-      const sorted = [...group.files];
-      if (strategy === "keepOldest") {
-        sorted.sort(
-          (a, b) =>
-            (a.createdMs || a.modifiedMs) - (b.createdMs || b.modifiedMs) ||
-            a.modifiedMs - b.modifiedMs ||
-            a.path.length - b.path.length,
-        );
-      } else if (strategy === "keepNewest") {
-        sorted.sort(
-          (a, b) =>
-            (b.modifiedMs || b.createdMs) - (a.modifiedMs || a.createdMs) ||
-            b.createdMs - a.createdMs ||
-            a.path.length - b.path.length,
-        );
-      } else if (strategy === "keepShortestPath") {
-        sorted.sort(
-          (a, b) => a.path.length - b.path.length || a.createdMs - b.createdMs,
-        );
-      }
+  const handlePreview = useCallback(
+    (group: DuplicateGroup, file: FileEntry) => {
+      setPreviewRef({groupId: group.groupId, filePath: file.path});
+    },
+    [],
+  );
 
-      // Keep index 0, select index 1..N-1 for deletion
-      for (let i = 1; i < sorted.length; i++) {
-        next.add(sorted[i].path);
-      }
-    }
-    setSelectedPaths(next);
-  };
+  const handleClosePreview = useCallback(() => {
+    setPreviewRef(null);
+  }, []);
 
-  const handleKeepOnlyThis = (group: DuplicateGroup, keepPath: string) => {
-    setSelectedPaths((prev) => {
-      const next = new Set(prev);
-      for (const f of group.files) {
-        if (f.path === keepPath) {
-          next.delete(f.path);
-        } else {
-          next.add(f.path);
+  const handleRequestDelete = useCallback(() => {
+    setShowDeleteModal(true);
+  }, []);
+
+  const handleCloseDeleteModal = useCallback(() => {
+    setShowDeleteModal(false);
+  }, []);
+
+  // 1-Click Auto-Select: single linear pass per group, guarantees 1 file remains unselected (kept)
+  const handleAutoSelect = useCallback(
+    (strategy: AutoSelectStrategy) => {
+      if (!scanResult) return;
+      const next = new Set<string>();
+
+      for (const group of scanResult.groups) {
+        const {files} = group;
+        if (files.length < 2) continue;
+
+        let keepFile = files[0];
+        for (let i = 1; i < files.length; i++) {
+          const candidate = files[i];
+          if (compareFilesForStrategy(candidate, keepFile, strategy) < 0) {
+            next.add(keepFile.path);
+            keepFile = candidate;
+          } else {
+            next.add(candidate.path);
+          }
         }
       }
-      return next;
-    });
-  };
+      setSelectedPaths(next);
+    },
+    [scanResult],
+  );
 
-  const handleConfirmDelete = async (permanent: boolean) => {
-    const targets = Array.from(selectedPaths);
-    if (targets.length === 0) return;
-
-    setIsDeleting(true);
-    setErrorMsg(null);
-
-    try {
-      const res = await invoke<DeleteResult>("delete_files", {
-        request: { paths: targets, permanent },
-      });
-
-      const deletedSet = new Set(res.deletedPaths);
-      setSessionReclaimedBytes((prev) => prev + res.freedBytes);
-
-      // Update groups: remove deleted files and drop resolved groups (< 2 copies left)
-      setScanResult((prev) => {
-        if (!prev) return prev;
-        const updatedGroups = prev.groups
-          .map((g) => {
-            const remaining = g.files.filter((f) => !deletedSet.has(f.path));
-            return {
-              ...g,
-              files: remaining,
-              wastedBytes:
-                remaining.length >= 2 ? g.size * (remaining.length - 1) : 0,
-            };
-          })
-          .filter((g) => g.files.length >= 2);
-
-        return {
-          ...prev,
-          groups: updatedGroups,
-        };
-      });
-
+  const handleKeepOnlyThis = useCallback(
+    (group: DuplicateGroup, keepPath: string) => {
       setSelectedPaths((prev) => {
         const next = new Set(prev);
-        for (const p of res.deletedPaths) {
-          next.delete(p);
+        for (const f of group.files) {
+          if (f.path === keepPath) {
+            next.delete(f.path);
+          } else {
+            next.add(f.path);
+          }
         }
         return next;
       });
+    },
+    [],
+  );
 
-      if (previewTarget && deletedSet.has(previewTarget.file.path)) {
-        setPreviewTarget(null);
-      }
+  const handleConfirmDelete = useCallback(
+    async (permanent: boolean) => {
+      const targets = Array.from(selectedPaths);
+      if (targets.length === 0) return;
 
-      const successText = t(
-        permanent ? "deletePermSuccessBanner" : "deleteSuccessBanner",
-        {
-          count: res.deletedPaths.length,
-          size: formatBytes(res.freedBytes),
-        },
-      );
-      if (res.failed.length > 0) {
-        setBannerMsg({
-          kind: "warn",
-          text: `${successText} ${t("deletePartialError", { failed: res.failed.length })}`,
+      setIsDeleting(true);
+      setErrorMsg(null);
+
+      try {
+        const res = await invoke<DeleteResult>("delete_files", {
+          request: {paths: targets, permanent},
         });
-      } else if (res.deletedPaths.length > 0) {
-        setBannerMsg({ kind: "success", text: successText });
+
+        const deletedSet = new Set(res.deletedPaths);
+        setSessionReclaimedBytes((prev) => prev + res.freedBytes);
+
+        // Update groups: remove deleted files and drop resolved groups (< 2 copies left)
+        setScanResult((prev) => {
+          if (!prev) return prev;
+          const updatedGroups = prev.groups
+            .map((g) => {
+              const remaining = g.files.filter((f) => !deletedSet.has(f.path));
+              return {
+                ...g,
+                files: remaining,
+                wastedBytes:
+                  remaining.length >= 2 ? g.size * (remaining.length - 1) : 0,
+              };
+            })
+            .filter((g) => g.files.length >= 2);
+
+          return {
+            ...prev,
+            groups: updatedGroups,
+          };
+        });
+
+        setSelectedPaths((prev) => {
+          const next = new Set(prev);
+          for (const p of res.deletedPaths) {
+            next.delete(p);
+          }
+          return next;
+        });
+
+        setPreviewRef((prev) =>
+          prev && deletedSet.has(prev.filePath) ? null : prev,
+        );
+
+        const successText = t(
+          permanent ? "deletePermSuccessBanner" : "deleteSuccessBanner",
+          {
+            count: res.deletedPaths.length,
+            size: formatBytes(res.freedBytes),
+          },
+        );
+        if (res.failed.length > 0) {
+          setBannerMsg({
+            kind: "warn",
+            text: `${successText} ${t("deletePartialError", {failed: res.failed.length})}`,
+          });
+        } else if (res.deletedPaths.length > 0) {
+          setBannerMsg({kind: "success", text: successText});
+        }
+        setShowDeleteModal(false);
+      } catch (err) {
+        setErrorMsg(String(err));
+      } finally {
+        setIsDeleting(false);
       }
-      setShowDeleteModal(false);
-    } catch (err) {
-      setErrorMsg(String(err));
-    } finally {
-      setIsDeleting(false);
-    }
-  };
+    },
+    [selectedPaths, t],
+  );
 
-  const handleReveal = async (path: string) => {
+  const handleReveal = useCallback(async (path: string) => {
     try {
-      await invoke("reveal_in_explorer", { path });
+      await invoke("reveal_in_explorer", {path});
     } catch (err) {
       setErrorMsg(String(err));
     }
-  };
+  }, []);
 
-  const handleOpenFile = async (path: string) => {
+  const handleOpenFile = useCallback(async (path: string) => {
     try {
       await openPath(path);
     } catch (err) {
       setErrorMsg(String(err));
     }
-  };
-
-  const phaseLabel =
-    progress?.phase === "partial_hashing"
-      ? t("phasePartial")
-      : progress?.phase === "full_hashing"
-        ? t("phaseFull")
-        : t("phaseWalking");
-
-  const progressPct =
-    progress && progress.totalToHash > 0
-      ? Math.min(100, Math.round((progress.hashedCount / progress.totalToHash) * 100))
-      : null;
+  }, []);
 
   return (
     <div
       className={`h-screen w-screen flex flex-col overflow-hidden ${
-        dark ? "bg-neutral-950 text-neutral-100" : "bg-neutral-50 text-neutral-900"
+        dark
+          ? "bg-neutral-950 text-neutral-100"
+          : "bg-neutral-50 text-neutral-900"
       }`}
     >
       <TopStatusBar
         t={t}
         lang={lang}
-        onToggleLang={() => setLang((l) => (l === "en" ? "th" : "en"))}
+        onToggleLang={handleToggleLang}
         dark={dark}
-        onToggleTheme={() => setDark((d) => !d)}
+        onToggleTheme={handleToggleTheme}
         selectedCount={selectedCount}
         selectedBytes={selectedBytes}
         sessionReclaimedBytes={sessionReclaimedBytes}
         sidebarOpen={sidebarOpen}
-        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onToggleSidebar={handleToggleSidebar}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
@@ -429,37 +531,35 @@ export default function App() {
             {/* Backdrop for small-screen overlay drawer (< 500px) */}
             <div
               className="fixed inset-0 top-14 z-20 bg-black/50 min-[500px]:hidden"
-              onClick={() => setSidebarOpen(false)}
+              onClick={handleCloseSidebar}
               aria-hidden="true"
             />
             <div className="fixed min-[500px]:static inset-y-0 top-14 left-0 z-30 h-[calc(100vh-3.5rem)] min-[500px]:h-full shadow-2xl min-[500px]:shadow-none">
               <SidebarScope
-          t={t}
-          dark={dark}
-          knownFolders={sources.knownFolders}
-          drives={sources.drives}
-          selectedRoots={selectedRoots}
-          onToggleRoot={handleToggleRoot}
-          onAddCustomFolder={handleAddCustomFolder}
-          onClearRoots={handleClearAll}
-          hasResults={scanResult !== null}
-        onRemoveRoot={(p) =>
-            setSelectedRoots((prev) => prev.filter((r) => r.toLowerCase() !== p.toLowerCase()))
-          }
-          category={category}
-          onChangeCategory={setCategory}
-          algorithm={algorithm}
-          onChangeAlgorithm={setAlgorithm}
-          minSizeBytes={minSizeBytes}
-          onChangeMinSize={setMinSizeBytes}
-          includeHidden={includeHidden}
-          onToggleIncludeHidden={() => setIncludeHidden((v) => !v)}
-          customExclusionsCount={customExclusions.length}
-          onOpenExclusions={() => setShowExclusionsModal(true)}
-          isScanning={isScanning}
-          onStartScan={handleStartScan}
-          onCancelScan={handleCancelScan}
-        />
+                t={t}
+                dark={dark}
+                knownFolders={sources.knownFolders}
+                drives={sources.drives}
+                selectedRoots={selectedRoots}
+                onToggleRoot={handleToggleRoot}
+                onAddCustomFolder={handleAddCustomFolder}
+                onClearRoots={handleClearAll}
+                hasResults={scanResult !== null}
+                onRemoveRoot={handleRemoveRoot}
+                category={category}
+                onChangeCategory={setCategory}
+                algorithm={algorithm}
+                onChangeAlgorithm={setAlgorithm}
+                minSizeBytes={minSizeBytes}
+                onChangeMinSize={setMinSizeBytes}
+                includeHidden={includeHidden}
+                onToggleIncludeHidden={handleToggleIncludeHidden}
+                customExclusionsCount={customExclusions.length}
+                onOpenExclusions={handleOpenExclusions}
+                isScanning={isScanning}
+                onStartScan={handleStartScan}
+                onCancelScan={handleCancelScan}
+              />
             </div>
           </>
         )}
@@ -503,87 +603,8 @@ export default function App() {
           )}
 
           {/* Scanning Progress State */}
-          {isScanning && progress ? (
-            <div className="flex-1 flex items-center justify-center p-8">
-              <div
-                className={`w-full max-w-lg p-6 rounded-2xl border space-y-5 ${
-                  dark
-                    ? "bg-neutral-900 border-neutral-800"
-                    : "bg-white border-neutral-200 shadow-sm"
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <Loader2
-                    className={`w-6 h-6 animate-spin shrink-0 ${
-                      dark ? "text-emerald-500" : "text-emerald-500"
-                    }`}
-                  />
-                  <div>
-                    <div className="font-semibold text-base">{t("scanning")}</div>
-                    <div className="text-xs text-neutral-400">{phaseLabel}</div>
-                  </div>
-                </div>
-
-                <div className="w-full h-2.5 rounded-full bg-neutral-400/25 overflow-hidden">
-                  {progressPct !== null ? (
-                    <div
-                      className={`h-full transition-all duration-150 ${
-                        dark
-                          ? "bg-gradient-to-r from-emerald-700 to-emerald-500"
-                          : "bg-gradient-to-r from-emerald-400 to-emerald-500"
-                      }`}
-                      style={{ width: `${progressPct}%` }}
-                    />
-                  ) : (
-                    <div
-                      className={`h-full w-1/3 animate-pulse rounded-full ${
-                        dark ? "bg-emerald-600" : "bg-emerald-400"
-                      }`}
-                    />
-                  )}
-                </div>
-
-                <div className="grid grid-cols-3 gap-3 text-center">
-                  <div
-                    className={`p-2.5 rounded-xl border ${
-                      dark ? "bg-neutral-800/80 border-neutral-700/60" : "bg-neutral-50 border-neutral-200"
-                    }`}
-                  >
-                    <div className="text-[11px] text-neutral-400">{t("filesScanned")}</div>
-                    <div className="text-sm font-bold tabular-nums">
-                      {progress.filesScanned.toLocaleString()}
-                    </div>
-                  </div>
-                  <div
-                    className={`p-2.5 rounded-xl border ${
-                      dark ? "bg-neutral-800/80 border-neutral-700/60" : "bg-neutral-50 border-neutral-200"
-                    }`}
-                  >
-                    <div className="text-[11px] text-neutral-400">{t("candidates")}</div>
-                    <div className="text-sm font-bold tabular-nums">
-                      {progress.candidatesCount.toLocaleString()}
-                    </div>
-                  </div>
-                  <div
-                    className={`p-2.5 rounded-xl border ${
-                      dark ? "bg-neutral-800/80 border-neutral-700/60" : "bg-neutral-50 border-neutral-200"
-                    }`}
-                  >
-                    <div className="text-[11px] text-neutral-400">{t("hashed")}</div>
-                    <div className="text-sm font-bold tabular-nums">
-                      {progress.hashedCount.toLocaleString()}
-                      {progress.totalToHash > 0 ? ` / ${progress.totalToHash.toLocaleString()}` : ""}
-                    </div>
-                  </div>
-                </div>
-
-                {progress.currentPath && (
-                  <div className="text-[11px] font-mono text-neutral-400 truncate">
-                    {progress.currentPath}
-                  </div>
-                )}
-              </div>
-            </div>
+          {isScanning ? (
+            <ScanProgressCard t={t} dark={dark} />
           ) : scanResult && scanResult.groups.length > 0 ? (
             <DuplicateGroupList
               t={t}
@@ -594,13 +615,13 @@ export default function App() {
               selectedPaths={selectedPaths}
               onToggleFile={handleToggleFile}
               onAutoSelect={handleAutoSelect}
-              onClearSelection={() => setSelectedPaths(new Set())}
-              onPreview={(group, file) => setPreviewTarget({ group, file })}
+              onClearSelection={handleClearSelection}
+              onPreview={handlePreview}
               onReveal={handleReveal}
               onOpenFile={handleOpenFile}
               selectedCount={selectedCount}
               selectedBytes={selectedBytes}
-              onRequestDelete={() => setShowDeleteModal(true)}
+              onRequestDelete={handleRequestDelete}
             />
           ) : scanResult && scanResult.groups.length === 0 ? (
             <div className="flex-1 flex items-center justify-center p-8 text-center">
@@ -609,9 +630,13 @@ export default function App() {
                   <ShieldCheck className="w-7 h-7 text-emerald-400" />
                 </div>
                 <h2 className="text-lg font-semibold">
-                  {scanResult.stats.cancelled ? t("scanCancelled") : t("noDuplicatesTitle")}
+                  {scanResult.stats.cancelled
+                    ? t("scanCancelled")
+                    : t("noDuplicatesTitle")}
                 </h2>
-                <p className="text-sm text-slate-400">{t("noDuplicatesDesc")}</p>
+                <p className="text-sm text-slate-400">
+                  {t("noDuplicatesDesc")}
+                </p>
               </div>
             </div>
           ) : (
@@ -623,7 +648,9 @@ export default function App() {
                   className="w-16 h-16 mx-auto rounded-2xl shadow-md"
                 />
                 <h2 className="text-lg font-semibold">{t("readyTitle")}</h2>
-                <p className="text-sm text-neutral-400 leading-relaxed">{t("readyDesc")}</p>
+                <p className="text-sm text-neutral-400 leading-relaxed">
+                  {t("readyDesc")}
+                </p>
               </div>
             </div>
           )}
@@ -641,7 +668,7 @@ export default function App() {
           onKeepOnlyThis={handleKeepOnlyThis}
           onReveal={handleReveal}
           onOpenFile={handleOpenFile}
-          onClose={() => setPreviewTarget(null)}
+          onClose={handleClosePreview}
         />
       )}
 
@@ -655,7 +682,7 @@ export default function App() {
           zeroKeptGroupsCount={zeroKeptGroupsCount}
           isDeleting={isDeleting}
           onConfirm={handleConfirmDelete}
-          onClose={() => setShowDeleteModal(false)}
+          onClose={handleCloseDeleteModal}
         />
       )}
 
@@ -667,13 +694,10 @@ export default function App() {
           defaultExclusions={sources.defaultExclusions}
           customExclusions={customExclusions}
           onAddCustomExclusion={handleAddCustomExclusion}
-          onRemoveCustomExclusion={(p) =>
-            setCustomExclusions((prev) => prev.filter((x) => x !== p))
-          }
-          onClose={() => setShowExclusionsModal(false)}
+          onRemoveCustomExclusion={handleRemoveCustomExclusion}
+          onClose={handleCloseExclusions}
         />
       )}
     </div>
   );
 }
-
