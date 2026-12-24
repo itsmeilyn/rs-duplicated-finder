@@ -23,6 +23,12 @@
 - `src/` — ส่วนติดต่อผู้ใช้ (React + TypeScript + Tailwind CSS)
 - `src-tauri/` — ส่วนประมวลผลหลักฝั่ง Rust (การสแกนไฟล์, คำนวณ Hash, สร้าง Thumbnail, ระบบยกเว้นโฟลเดอร์ และการลบไฟล์)
 
+## การดาวน์โหลดและติดตั้ง (Download)
+
+สามารถดาวน์โหลดตัวติดตั้งสำหรับ Windows (`.exe` หรือ `.msi`) ได้จากหน้า [GitHub Releases](https://github.com/itsmeilyn/rs-duplicated-finder/releases)
+
+> **หมายเหตุ**: หาก Windows SmartScreen แจ้งเตือนในการติดตั้งครั้งแรก ให้กด **More info** > **Run anyway**
+
 ## การติดตั้งและใช้งาน (Development)
 
 ### ความต้องการเบื้องต้น
